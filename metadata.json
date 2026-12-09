@@ -1,0 +1,6 @@
+{
+  "name": "TRIO — The AI Event Command Center",
+  "description": "Plan school, college, and community events with three collaborating AI agents prioritizing audience engagement, accurate schedules and budgets, and live disruption rescue.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
