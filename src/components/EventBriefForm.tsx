@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  CloudSun,
   Plus,
   Trash2,
   Pencil,
@@ -17,12 +16,17 @@ import type {
   PriorityLevel,
   ProgramItemInput,
   ValidationErrors,
+  WeatherContext,
 } from '../shared/types.ts';
 import {
   formatDuration,
   parseTimeToMinutes,
 } from '../shared/calculations.ts';
-import { checkOutdoorWeatherApi } from '../api/trioClient.ts';
+import {
+  MAX_TRANSITION_BUFFER_MINUTES,
+  MIN_TRANSITION_BUFFER_MINUTES,
+} from '../shared/constants.ts';
+import { BriefWeatherPanel } from './BriefWeatherPanel.tsx';
 
 interface EventBriefFormProps {
   brief: EventBrief;
@@ -44,13 +48,6 @@ const EVENT_TYPES = [
   'Fundraiser & Awards Night',
   'Sports & Field Day',
   'Club Fair / Student Orientation',
-];
-const MANUAL_WEATHER_SCENARIOS = [
-  'Clear & mild — low rain risk',
-  'Hot & sunny — shade & hydration needed',
-  'Breezy / overcast — secure stage gear',
-  'Chance of light rain — stage cover needed',
-  'High rain / storm risk — indoor backup on standby',
 ];
 
 function createEmptyProgram(): Omit<ProgramItemInput, 'id'> {
@@ -74,7 +71,11 @@ function createEmptyBreak(): Omit<BreakItemInput, 'id'> {
   };
 }
 
-export const EventBriefForm: React.FC<EventBriefFormProps> = ({
+/**
+ * Event Brief form capturing venue logistics, timing, optional outdoor weather,
+ * audience, budget, program lineup, breaks, and constraints.
+ */
+export const EventBriefForm: React.FC<EventBriefFormProps> = React.memo(({
   brief,
   errors,
   isGenerating,
@@ -92,29 +93,50 @@ export const EventBriefForm: React.FC<EventBriefFormProps> = ({
   const [newBreak, setNewBreak] = useState<Omit<BreakItemInput, 'id'>>(createEmptyBreak());
   const [breakFormError, setBreakFormError] = useState<string | null>(null);
 
-  const startMin = parseTimeToMinutes(brief.startTime);
-  const endMin = parseTimeToMinutes(brief.endTime);
-  const availableWindow =
-    !Number.isNaN(startMin) && !Number.isNaN(endMin) && endMin > startMin
+  const availableWindow = useMemo(() => {
+    const startMin = parseTimeToMinutes(brief.startTime);
+    const endMin = parseTimeToMinutes(brief.endTime);
+    return !Number.isNaN(startMin) && !Number.isNaN(endMin) && endMin > startMin
       ? endMin - startMin
       : 0;
-  const totalProgramMins = brief.programs.reduce((acc, p) => acc + (Number(p.durationMinutes) || 0), 0);
-  const totalBreakMins = brief.breaks.reduce((acc, b) => acc + (Number(b.durationMinutes) || 0), 0);
-  const estimatedBuffers = Math.max(0, brief.programs.length - 1) * (brief.transitionBufferMinutes || 0);
-  const estimatedTotal = totalProgramMins + totalBreakMins + estimatedBuffers;
+  }, [brief.startTime, brief.endTime]);
 
-  const updateField = <K extends keyof EventBrief>(key: K, value: EventBrief[K]) => {
-    const next: EventBrief = { ...brief, [key]: value };
-    // If switched to indoor, automatically disable outdoor weather lookup cleanly
-    if (key === 'venueSetting' && value === 'indoor') {
-      next.weather = {
-        enabled: false,
-        source: 'none',
-        status: 'idle',
-      };
-    }
-    onChange(next);
-  };
+  const estimatedTotal = useMemo(() => {
+    const totalProgramMins = brief.programs.reduce(
+      (acc, p) => acc + (Number(p.durationMinutes) || 0),
+      0
+    );
+    const totalBreakMins = brief.breaks.reduce(
+      (acc, b) => acc + (Number(b.durationMinutes) || 0),
+      0
+    );
+    const estimatedBuffers =
+      Math.max(0, brief.programs.length - 1) * (brief.transitionBufferMinutes || 0);
+    return totalProgramMins + totalBreakMins + estimatedBuffers;
+  }, [brief.programs, brief.breaks, brief.transitionBufferMinutes]);
+
+  const updateField = useCallback(
+    <K extends keyof EventBrief>(key: K, value: EventBrief[K]) => {
+      const next: EventBrief = { ...brief, [key]: value };
+      // If switched to indoor, automatically disable outdoor weather lookup cleanly
+      if (key === 'venueSetting' && value === 'indoor') {
+        next.weather = {
+          enabled: false,
+          source: 'none',
+          status: 'idle',
+        };
+      }
+      onChange(next);
+    },
+    [brief, onChange]
+  );
+
+  const handleWeatherChange = useCallback(
+    (nextWeather: WeatherContext) => {
+      updateField('weather', nextWeather);
+    },
+    [updateField]
+  );
 
   const handleAddProgram = () => {
     if (!newProgram.title.trim()) {
@@ -203,76 +225,7 @@ export const EventBriefForm: React.FC<EventBriefFormProps> = ({
     );
   };
 
-  const handleToggleWeather = (enabled: boolean) => {
-    if (!enabled) {
-      updateField('weather', {
-        enabled: false,
-        source: 'none',
-        status: 'idle',
-      });
-      return;
-    }
-    updateField('weather', {
-      ...brief.weather,
-      enabled: true,
-      status: brief.weather.status === 'loaded' ? 'loaded' : 'idle',
-    });
-  };
-
-  const handleCheckWeatherNow = async () => {
-    if (brief.venueSetting !== 'outdoor') return;
-    updateField('weather', {
-      ...brief.weather,
-      enabled: true,
-      status: 'loading',
-      errorMessage: undefined,
-    });
-    try {
-      const res = await checkOutdoorWeatherApi(
-        brief.venueLocation,
-        brief.eventDate,
-        brief.venueSetting
-      );
-      if (res.available) {
-        updateField('weather', {
-          enabled: true,
-          source: 'live_forecast',
-          status: 'loaded',
-          locationMatched: res.locationMatched,
-          requestedLocation: res.requestedLocation ?? brief.venueLocation.trim(),
-          forecastDate: res.forecastDate ?? brief.eventDate,
-          weatherCode: res.weatherCode,
-          conditionLabel: res.conditionLabel,
-          summary: res.summary,
-          tempMinC: res.tempMinC,
-          tempMaxC: res.tempMaxC,
-          precipitationProbability: res.precipitationProbability,
-          precipitationMm: res.precipitationMm,
-          windMaxKmh: res.windMaxKmh,
-          manualScenario: undefined,
-          checkedAt: res.checkedAt,
-        });
-      } else {
-        updateField('weather', {
-          enabled: true,
-          source: brief.weather.manualScenario ? 'manual' : 'none',
-          status: 'unavailable',
-          errorMessage: res.reason || 'Weather forecast unavailable.',
-          manualScenario: brief.weather.manualScenario,
-          checkedAt: res.checkedAt,
-        });
-      }
-    } catch {
-      updateField('weather', {
-        enabled: true,
-        source: brief.weather.manualScenario ? 'manual' : 'none',
-        status: 'unavailable',
-        errorMessage: 'Weather service unreachable. Pick a manual scenario below or continue without weather.',
-      });
-    }
-  };
-
-  const errorList = Object.values(errors);
+  const errorList = useMemo(() => Object.values(errors), [errors]);
 
   return (
     <div className="space-y-8">
@@ -464,10 +417,15 @@ export const EventBriefForm: React.FC<EventBriefFormProps> = ({
             <input
               id="transitionBuffer"
               type="number"
-              min={0}
-              max={30}
+              min={MIN_TRANSITION_BUFFER_MINUTES}
+              max={MAX_TRANSITION_BUFFER_MINUTES}
               value={brief.transitionBufferMinutes}
-              onChange={(e) => updateField('transitionBufferMinutes', Math.max(0, Number(e.target.value) || 0))}
+              onChange={(e) =>
+                updateField(
+                  'transitionBufferMinutes',
+                  Math.max(MIN_TRANSITION_BUFFER_MINUTES, Number(e.target.value) || 0)
+                )
+              }
               className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9F6] border border-[#E6E1D9] rounded-lg focus:outline-none focus:border-[#7A1F2B] focus:bg-white"
             />
             {errors.transitionBufferMinutes && (
@@ -477,103 +435,13 @@ export const EventBriefForm: React.FC<EventBriefFormProps> = ({
         </div>
 
         {/* OPTIONAL WEATHER PLANNING — ONLY FOR OUTDOOR EVENTS, OPT-IN */}
-        {brief.venueSetting === 'outdoor' && (
-          <div className="pt-4 border-t border-[#E6E1D9] space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={brief.weather.enabled}
-                  onChange={(e) => handleToggleWeather(e.target.checked)}
-                  className="w-4 h-4 accent-[#7A1F2B] rounded"
-                />
-                <span className="text-sm font-medium text-[#1C1917] inline-flex items-center gap-1.5">
-                  <CloudSun className="w-4 h-4 text-[#855D00]" />
-                  Outdoor weather check (optional)
-                </span>
-              </label>
-
-              {brief.weather.enabled && (
-                <button
-                  type="button"
-                  onClick={handleCheckWeatherNow}
-                  disabled={brief.weather.status === 'loading' || !brief.venueLocation.trim() || !brief.eventDate.trim()}
-                  className="px-3.5 py-1.5 text-xs font-medium text-[#1C1917] bg-[#FFD21C] hover:bg-[#f2c407] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {brief.weather.status === 'loading' ? 'Checking...' : 'Fetch live forecast'}
-                </button>
-              )}
-            </div>
-
-            {brief.weather.enabled && (
-              <div className="bg-[#FAF9F6] border border-[#E6E1D9] rounded-lg p-3.5 space-y-2.5 text-xs">
-                {brief.weather.status === 'idle' && (
-                  <p className="text-[#665E57]">
-                    Fetch Open-Meteo data for <span className="font-medium text-[#1C1917]">{brief.venueLocation || 'location'}</span> ({brief.eventDate || 'date'}), or choose a manual scenario.
-                  </p>
-                )}
-
-                {brief.weather.status === 'loaded' && brief.weather.source === 'live_forecast' && brief.weather.summary && (
-                  <div className="space-y-1">
-                    <p className="font-semibold text-[#1C1917]">
-                      {brief.weather.locationMatched} ({brief.weather.forecastDate ?? brief.eventDate}) · <span className="font-mono font-normal tabular-nums">{brief.weather.summary}</span>
-                    </p>
-                    {((brief.weather.forecastDate && brief.weather.forecastDate !== brief.eventDate) ||
-                      (brief.weather.requestedLocation &&
-                        brief.weather.requestedLocation.trim().toLowerCase() !==
-                          brief.venueLocation.trim().toLowerCase())) ? (
-                      <p className="text-[#7A1F2B] font-medium">
-                        Location or date changed — click <strong>Fetch live forecast</strong> to refresh.
-                      </p>
-                    ) : (
-                      <p className="text-[#665E57]">Open-Meteo daily forecast will be applied to your plan.</p>
-                    )}
-                  </div>
-                )}
-
-                {brief.weather.source === 'manual' && brief.weather.manualScenario && (
-                  <p className="text-[#855D00] font-medium">
-                    Manual scenario (not live): <span className="text-[#1C1917] font-normal">{brief.weather.manualScenario}</span>
-                  </p>
-                )}
-
-                {brief.weather.status === 'unavailable' && brief.weather.source !== 'manual' && (
-                  <p className="text-[#7A1F2B] font-medium">
-                    Unavailable: {brief.weather.errorMessage}
-                  </p>
-                )}
-
-                <div className="pt-0.5">
-                  <label htmlFor="manualWeather" className="block text-xs font-medium text-[#1C1917] mb-1">
-                    Manual scenario (optional)
-                  </label>
-                  <select
-                    id="manualWeather"
-                    value={brief.weather.manualScenario ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      updateField('weather', {
-                        ...brief.weather,
-                        enabled: true,
-                        source: val ? 'manual' : brief.weather.summary ? 'live_forecast' : 'none',
-                        status: val ? 'manual' : brief.weather.summary ? 'loaded' : 'idle',
-                        manualScenario: val || undefined,
-                      });
-                    }}
-                    className="w-full px-3 py-2 text-xs bg-white border border-[#E6E1D9] rounded-lg focus:outline-none focus:border-[#7A1F2B]"
-                  >
-                    <option value="">None (use live forecast or skip weather)</option>
-                    {MANUAL_WEATHER_SCENARIOS.map((sc) => (
-                      <option key={sc} value={sc}>
-                        {sc}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <BriefWeatherPanel
+          venueSetting={brief.venueSetting}
+          venueLocation={brief.venueLocation}
+          eventDate={brief.eventDate}
+          weather={brief.weather}
+          onWeatherChange={handleWeatherChange}
+        />
       </section>
 
       {/* SECTION 02: Audience, Mood & Budget */}
@@ -1093,4 +961,7 @@ export const EventBriefForm: React.FC<EventBriefFormProps> = ({
       </div>
     </div>
   );
-};
+});
+
+EventBriefForm.displayName = 'EventBriefForm';
+

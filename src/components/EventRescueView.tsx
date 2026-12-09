@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
   CloudRain,
@@ -33,7 +33,11 @@ interface EventRescueViewProps {
   onDiscardRescue: () => void;
 }
 
-export const EventRescueView: React.FC<EventRescueViewProps> = ({
+/**
+ * Interactive day-of disruption simulator allowing organizers to preview schedule,
+ * budget, and checklist rescues before applying them to the active plan.
+ */
+export const EventRescueView: React.FC<EventRescueViewProps> = React.memo(({
   brief,
   activePlan,
   rescueResult,
@@ -67,6 +71,11 @@ export const EventRescueView: React.FC<EventRescueViewProps> = ({
   const [budgetReductionValue, setBudgetReductionValue] = useState<number>(20);
   const [customNote, setCustomNote] = useState<string>('');
 
+  const programChoices = useMemo(
+    () => (activePlan ? activePlan.schedule.filter((s) => s.kind === 'program') : []),
+    [activePlan]
+  );
+
   if (!activePlan) {
     return (
       <div className="bg-white border border-[#E6E1D9] rounded-xl p-10 text-center space-y-2">
@@ -78,7 +87,6 @@ export const EventRescueView: React.FC<EventRescueViewProps> = ({
     );
   }
 
-  const programChoices = activePlan.schedule.filter((s) => s.kind === 'program');
   const effectiveDelayedId =
     programChoices.some((p) => p.id === delayedItemId)
       ? delayedItemId
@@ -516,4 +524,7 @@ export const EventRescueView: React.FC<EventRescueViewProps> = ({
       )}
     </div>
   );
-};
+});
+
+EventRescueView.displayName = 'EventRescueView';
+

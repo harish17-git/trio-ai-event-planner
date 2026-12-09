@@ -2,7 +2,6 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   AgentLogEntry,
   AuditFinding,
-  BudgetCategoryItem,
   ChecklistTask,
   DisruptionRequest,
   EnergyLevel,
@@ -644,7 +643,6 @@ export async function runLiveGeminiPlan(
       deterministicChecks.requiresRevision ||
       computed.hasCriticalTimingErrors
   );
-  const fixesMade: string[] = [];
   let proposedChanges: PlanProposedChange[] = [];
   let feasibleAlternatives: FeasibleScheduleAlternative[] = [];
   let feasibleChoices: RescueChoiceOption[] = [];
@@ -810,7 +808,6 @@ export async function runLiveGeminiPlan(
 
   // Derive active adjustment summary & fixes STRICTLY from the final applied schedule state
   const activeAdj = deriveActiveScheduleAdjustments(brief, computed.schedule, proposedChanges);
-  proposedChanges = activeAdj.proposedChanges;
   const activeFixesMade = activeAdj.fixesMade;
 
   // Authoritative post-revision audit derived STRICTLY from the CURRENT displayed schedule state — ZERO stale pre-revision overlaps!

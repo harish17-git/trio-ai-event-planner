@@ -324,7 +324,6 @@ function buildMastermindSequenceDeterministic(
     const isFirst = idx === 0;
     const isLast = idx === merged.length - 1;
     const prev = idx > 0 ? merged[idx - 1] : null;
-    const next = idx < merged.length - 1 ? merged[idx + 1] : null;
 
     let score = ENERGY_SCORE[item.energyLevel];
     if (isFirst && item.energyLevel === 'high') score = Math.min(94, score + 4);
@@ -625,7 +624,6 @@ export function applySmallestPracticalTimingRevision(
   feasibleChoices: RescueChoiceOption[];
   organizerChoices: RescueChoiceOption[];
 } {
-  const curfew = extractCurfewConstraint(brief);
   const requiredBuf = Math.max(0, Math.round(brief.transitionBufferMinutes));
 
   const originalBase: WorkingScheduleItem[] = schedule.map((s) => ({
@@ -650,11 +648,6 @@ export function applySmallestPracticalTimingRevision(
   const feasibleAlternatives: FeasibleScheduleAlternative[] = [];
 
   if (primary.proposedChanges.length > 0) {
-    const primaryLastEnd =
-      primary.computed.schedule.length > 0
-        ? primary.computed.schedule[primary.computed.schedule.length - 1].endTime
-        : brief.endTime;
-
     if (primary.isFeasible) {
       feasibleAlternatives.push(
         toFeasibleAlternativeRecord(
@@ -1185,7 +1178,6 @@ export async function runDeterministicPlan(
 
   // Derive active adjustment summary & fixes STRICTLY from the final applied schedule state
   const activeAdj = deriveActiveScheduleAdjustments(brief, computed.schedule, proposedChanges);
-  proposedChanges = activeAdj.proposedChanges;
   const fixesMade = activeAdj.fixesMade;
 
   // Final authoritative audit derived STRICTLY from the CURRENT revised schedule state (zero stale pre-revision overlaps!)

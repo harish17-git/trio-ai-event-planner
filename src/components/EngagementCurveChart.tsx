@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { EngagementPoint, ScheduledItem } from '../shared/types.ts';
 
 interface EngagementCurveChartProps {
@@ -6,55 +6,65 @@ interface EngagementCurveChartProps {
   schedule: ScheduledItem[];
 }
 
-export const EngagementCurveChart: React.FC<EngagementCurveChartProps> = ({
-  points,
-  schedule,
-}) => {
-  const [selectedId, setSelectedId] = useState<string | null>(points[0]?.itemId ?? null);
+const CHART_WIDTH = 760;
+const CHART_HEIGHT = 220;
+const PAD_LEFT = 42;
+const PAD_RIGHT = 24;
+const PAD_TOP = 20;
+const PAD_BOTTOM = 38;
+const PLOT_WIDTH = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
+const PLOT_HEIGHT = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
+const Y_AXIS_TICKS: readonly number[] = [25, 50, 75, 100];
 
-  if (points.length === 0) {
-    return null;
-  }
+/**
+ * Interactive SVG chart plotting estimated audience engagement across scheduled blocks.
+ */
+export const EngagementCurveChart: React.FC<EngagementCurveChartProps> = React.memo(
+  ({ points, schedule }) => {
+    const [selectedId, setSelectedId] = useState<string | null>(points[0]?.itemId ?? null);
 
-  const width = 760;
-  const height = 220;
-  const padLeft = 42;
-  const padRight = 24;
-  const padTop = 20;
-  const padBottom = 38;
-  const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
+    const { coords, linePath, areaPath } = useMemo(() => {
+      const computedCoords = points.map((pt, idx) => {
+        const x =
+          points.length === 1
+            ? PAD_LEFT + PLOT_WIDTH / 2
+            : PAD_LEFT + (idx / (points.length - 1)) * PLOT_WIDTH;
+        const clamped = Math.max(0, Math.min(100, pt.predictedScore));
+        const y = PAD_TOP + PLOT_HEIGHT - (clamped / 100) * PLOT_HEIGHT;
+        return { ...pt, x, y };
+      });
 
-  const coords = points.map((pt, idx) => {
-    const x =
-      points.length === 1
-        ? padLeft + plotW / 2
-        : padLeft + (idx / (points.length - 1)) * plotW;
-    const clamped = Math.max(0, Math.min(100, pt.predictedScore));
-    const y = padTop + plotH - (clamped / 100) * plotH;
-    return { ...pt, x, y };
-  });
+      const computedLine = computedCoords.reduce((path, pt, i) => {
+        if (i === 0) return `M ${pt.x} ${pt.y}`;
+        const prev = computedCoords[i - 1];
+        const cpX = (prev.x + pt.x) / 2;
+        return `${path} C ${cpX} ${prev.y}, ${cpX} ${pt.y}, ${pt.x} ${pt.y}`;
+      }, '');
 
-  // Smooth cubic bezier path
-  const linePath = coords.reduce((path, pt, i) => {
-    if (i === 0) return `M ${pt.x} ${pt.y}`;
-    const prev = coords[i - 1];
-    const cpX = (prev.x + pt.x) / 2;
-    return `${path} C ${cpX} ${prev.y}, ${cpX} ${pt.y}, ${pt.x} ${pt.y}`;
-  }, '');
+      const computedArea =
+        computedCoords.length > 0
+          ? `${computedLine} L ${computedCoords[computedCoords.length - 1].x} ${PAD_TOP + PLOT_HEIGHT} L ${computedCoords[0].x} ${PAD_TOP + PLOT_HEIGHT} Z`
+          : '';
 
-  const areaPath =
-    coords.length > 0
-      ? `${linePath} L ${coords[coords.length - 1].x} ${padTop + plotH} L ${coords[0].x} ${padTop + plotH} Z`
-      : '';
+      return { coords: computedCoords, linePath: computedLine, areaPath: computedArea };
+    }, [points]);
 
-  const activePoint =
-    coords.find((c) => c.itemId === selectedId) ?? coords[0];
-  const activeScheduleItem = schedule.find((s) => s.id === activePoint?.itemId);
+    if (points.length === 0) {
+      return null;
+    }
 
-  const yTicks = [25, 50, 75, 100];
+    const width = CHART_WIDTH;
+    const height = CHART_HEIGHT;
+    const padLeft = PAD_LEFT;
+    const padRight = PAD_RIGHT;
+    const padTop = PAD_TOP;
+    const plotH = PLOT_HEIGHT;
+    const yTicks = Y_AXIS_TICKS;
 
-  return (
+    const activePoint = coords.find((c) => c.itemId === selectedId) ?? coords[0];
+    const activeScheduleItem = schedule.find((s) => s.id === activePoint?.itemId);
+
+    return (
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
         <div>
@@ -214,4 +224,7 @@ export const EngagementCurveChart: React.FC<EngagementCurveChartProps> = ({
       )}
     </div>
   );
-};
+});
+
+EngagementCurveChart.displayName = 'EngagementCurveChart';
+

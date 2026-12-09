@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import compression from 'compression';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -10,6 +11,11 @@ import type {
   EventBrief,
   EventPlan,
 } from './src/shared/types.ts';
+import {
+  DEFAULT_SERVER_PORT,
+  JSON_BODY_LIMIT,
+  STATIC_CACHE_MAX_AGE_SECONDS,
+} from './src/shared/constants.ts';
 import { validateEventBrief } from './src/shared/calculations.ts';
 import { runDeterministicPlan, runDeterministicRescue } from './server/deterministicPlanner.ts';
 import { isGeminiConfigured, runLiveGeminiPlan, runLiveGeminiRescue } from './server/geminiAgents.ts';
@@ -17,7 +23,7 @@ import { lookupOutdoorWeather } from './server/weatherService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || DEFAULT_SERVER_PORT;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 function initSse(res: express.Response) {
@@ -78,10 +84,20 @@ function classifyServerError(err: unknown): {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    compression({
+      filter: (req, res) => {
+        // Never buffer Server-Sent Events streams
+        if (req.path.startsWith('/api/plan/')) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
+  app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   app.get('/api/health', (_req, res) => {
     const aiAvailable = isGeminiConfigured();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       aiAvailable,
@@ -107,8 +123,16 @@ async function startServer() {
       return;
     }
 
-    const result = await lookupOutdoorWeather(location ?? '', eventDate ?? '');
-    res.json(result);
+    try {
+      const result = await lookupOutdoorWeather(location ?? '', eventDate ?? '');
+      res.json(result);
+    } catch {
+      res.status(502).json({
+        available: false,
+        reason: 'Weather lookup failed unexpectedly. Choose a manual scenario or continue without weather.',
+        checkedAt: new Date().toISOString(),
+      });
+    }
   });
 
   app.post('/api/plan/run', async (req, res) => {
@@ -250,8 +274,19 @@ async function startServer() {
 
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: `${STATIC_CACHE_MAX_AGE_SECONDS}s`,
+        immutable: true,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {

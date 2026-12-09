@@ -1,3 +1,11 @@
+import {
+  MAX_FORECAST_HORIZON_DAYS,
+  MS_PER_DAY,
+  SERVER_WEATHER_CACHE_TTL_MS,
+  WEATHER_FETCH_TIMEOUT_MS,
+} from '../src/shared/constants.ts';
+
+/** Structured weather lookup result returned by `/api/weather/check`. */
 export interface WeatherLookupResponse {
   available: boolean;
   locationMatched?: string;
@@ -14,6 +22,8 @@ export interface WeatherLookupResponse {
   reason?: string;
   checkedAt: string;
 }
+
+const weatherCache = new Map<string, { expiresAt: number; response: WeatherLookupResponse }>();
 
 const WMO_WEATHER_LABELS: Record<number, string> = {
   0: 'Clear sky',
@@ -46,6 +56,10 @@ function sanitizeLocationQuery(location: string): string {
   return primary;
 }
 
+/**
+ * Looks up a daily Open-Meteo weather forecast for an outdoor event location and date.
+ * Caches successful lookups in memory for 15 minutes to prevent redundant external API calls.
+ */
 export async function lookupOutdoorWeather(
   location: string,
   eventDate: string
@@ -60,6 +74,12 @@ export async function lookupOutdoorWeather(
     };
   }
 
+  const cacheKey = `${location.trim().toLowerCase()}|${eventDate.trim()}`;
+  const cached = weatherCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.response;
+  }
+
   // Validate date horizon (Open-Meteo daily forecast covers today through +15 days)
   const targetDate = new Date(`${eventDate}T12:00:00Z`);
   if (Number.isNaN(targetDate.getTime())) {
@@ -72,14 +92,14 @@ export async function lookupOutdoorWeather(
 
   const now = new Date();
   const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const diffDays = Math.round((targetDate.getTime() - todayUtc.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = Math.round((targetDate.getTime() - todayUtc.getTime()) / MS_PER_DAY);
 
-  if (diffDays < 0 || diffDays > 15) {
+  if (diffDays < 0 || diffDays > MAX_FORECAST_HORIZON_DAYS) {
     return {
       available: false,
       reason:
-        diffDays > 15
-          ? `Live meteorological forecasts are only available up to 15 days ahead (${eventDate} is ${diffDays} days away). Choose a manual weather scenario below instead.`
+        diffDays > MAX_FORECAST_HORIZON_DAYS
+          ? `Live meteorological forecasts are only available up to ${MAX_FORECAST_HORIZON_DAYS} days ahead (${eventDate} is ${diffDays} days away). Choose a manual weather scenario below instead.`
           : `Event date ${eventDate} is in the past; live forecast lookup is unavailable. You can still select a manual weather scenario.`,
       checkedAt,
     };
@@ -104,7 +124,7 @@ export async function lookupOutdoorWeather(
       const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(
         candidate
       )}&count=1&language=en&format=json`;
-      const geoResp = await fetch(geoUrl, { signal: AbortSignal.timeout(6000) });
+      const geoResp = await fetch(geoUrl, { signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS) });
       if (!geoResp.ok) continue;
       const geoJson = (await geoResp.json()) as {
         results?: Array<{
@@ -134,7 +154,9 @@ export async function lookupOutdoorWeather(
       `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,wind_speed_10m_max` +
       `&timezone=auto&start_date=${encodeURIComponent(eventDate)}&end_date=${encodeURIComponent(eventDate)}`;
 
-    const weatherResp = await fetch(forecastUrl, { signal: AbortSignal.timeout(6000) });
+    const weatherResp = await fetch(forecastUrl, {
+      signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS),
+    });
     if (!weatherResp.ok) {
       return {
         available: false,
@@ -184,7 +206,7 @@ export async function lookupOutdoorWeather(
     const placeParts = [geoResult.name, geoResult.admin1, geoResult.country].filter(Boolean);
     const precipDetail = precipMm > 0 ? `${precip}% rain chance (${precipMm} mm)` : `${precip}% rain chance`;
 
-    return {
+    const result: WeatherLookupResponse = {
       available: true,
       locationMatched: placeParts.join(', '),
       requestedLocation: location.trim(),
@@ -199,6 +221,11 @@ export async function lookupOutdoorWeather(
       windMaxKmh: wind,
       checkedAt,
     };
+    weatherCache.set(cacheKey, {
+      expiresAt: Date.now() + SERVER_WEATHER_CACHE_TTL_MS,
+      response: result,
+    });
+    return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Network error';
     return {

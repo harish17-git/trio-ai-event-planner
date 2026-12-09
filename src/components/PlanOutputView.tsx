@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -39,6 +39,10 @@ import {
   type ActiveScheduleAdjustmentsResult,
   type ScheduleComputationResult,
 } from '../shared/calculations.ts';
+import {
+  MAX_PROGRAM_DURATION_MINUTES,
+  MIN_PROGRAM_DURATION_MINUTES,
+} from '../shared/constants.ts';
 import { EngagementCurveChart } from './EngagementCurveChart.tsx';
 
 interface PlanOutputViewProps {
@@ -172,7 +176,11 @@ function buildSyncedAuditFromCurrentState(
   };
 }
 
-export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
+/**
+ * Renders the generated event plan with synchronized live schedule calculations,
+ * engagement curve, budget allocation, checklist, weather adjustments, and Devil's Advocate audit.
+ */
+export const PlanOutputView: React.FC<PlanOutputViewProps> = React.memo(({
   brief,
   plan,
   isRevising,
@@ -187,7 +195,71 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
   const [expandedAltIds, setExpandedAltIds] = useState<Record<string, boolean>>({});
   const [showAuditNotes, setShowAuditNotes] = useState(false);
 
-  if (!plan) {
+  // Single-source live derivations computed STRICTLY from the currently applied plan.schedule
+  // Memoized before the early return so hook order is stable and typing in inputs skips recomputation.
+  const curfewInfo = useMemo(() => extractCurfewConstraint(brief), [brief]);
+  const curfewTime = plan?.curfewTime ?? curfewInfo.curfewTime;
+  const curfewLabel = curfewInfo.label || (curfewTime ? `${curfewTime} campus noise curfew` : undefined);
+
+  const effectiveEndTime = useMemo(
+    () =>
+      plan
+        ? deriveEffectiveEndTime(brief.startTime, plan.availableWindowMinutes, brief.endTime)
+        : brief.endTime,
+    [brief.startTime, brief.endTime, plan]
+  );
+
+  const liveComputed = useMemo(() => {
+    if (!plan) return null;
+    return recomputeScheduleTimes(
+      plan.schedule,
+      brief.startTime,
+      effectiveEndTime,
+      brief.transitionBufferMinutes,
+      {
+        curfewTime,
+        curfewLabel,
+        enforceAllAdjacentBuffers: false,
+      }
+    );
+  }, [plan, brief.startTime, brief.transitionBufferMinutes, effectiveEndTime, curfewTime, curfewLabel]);
+
+  const liveAdj = useMemo(() => {
+    if (!plan || !liveComputed) return null;
+    return deriveActiveScheduleAdjustments(brief, liveComputed.schedule, plan.proposedChanges);
+  }, [brief, plan, liveComputed]);
+
+  const liveAudit = useMemo(() => {
+    if (!plan || !liveComputed || !liveAdj) return null;
+    return buildSyncedAuditFromCurrentState(
+      plan,
+      brief,
+      liveComputed,
+      liveAdj,
+      plan.budget,
+      plan.checklist,
+      effectiveEndTime
+    );
+  }, [plan, brief, liveComputed, liveAdj, effectiveEndTime]);
+
+  const engagementCurvePoints = useMemo(
+    () => (liveComputed ? buildEngagementCurve(liveComputed.schedule) : []),
+    [liveComputed]
+  );
+
+  const filteredChecklist = useMemo(() => {
+    if (!plan) return [];
+    return checklistFilter === 'All'
+      ? plan.checklist
+      : plan.checklist.filter((t) => t.category === checklistFilter);
+  }, [plan, checklistFilter]);
+
+  const completedCount = useMemo(
+    () => (plan ? plan.checklist.filter((t) => t.completed).length : 0),
+    [plan]
+  );
+
+  if (!plan || !liveComputed || !liveAdj || !liveAudit) {
     return (
       <div className="bg-white border border-[#E6E1D9] rounded-xl p-10 text-center space-y-2">
         <h1 className="text-xl font-bold text-[#1C1917]">No event plan yet</h1>
@@ -198,12 +270,6 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
     );
   }
 
-  // Single-source live derivations computed STRICTLY from the currently applied plan.schedule
-  // Ensures displayed schedule, adjustment summary, Fixes Applied, and Devil's Advocate Audit
-  // are 100% synchronized even after alternative switches, manual edits, or reloading a cached plan.
-  const curfewInfo = extractCurfewConstraint(brief);
-  const curfewTime = plan.curfewTime ?? curfewInfo.curfewTime;
-  const curfewLabel = curfewInfo.label || (curfewTime ? `${curfewTime} campus noise curfew` : undefined);
   const venueSetting = plan.venueSetting ?? brief.venueSetting;
   const weatherReport = plan.weatherReport ?? {
     status: 'not_requested' as const,
@@ -212,11 +278,6 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
     statusNotice: 'Weather not requested — standard plan.',
     adjustments: [],
   };
-  const effectiveEndTime = deriveEffectiveEndTime(
-    brief.startTime,
-    plan.availableWindowMinutes,
-    brief.endTime
-  );
   const hasSeparateCurfew = Boolean(curfewTime && curfewTime !== effectiveEndTime);
 
   const buildComputeOpts = (enforceAllAdjacentBuffers = false) => ({
@@ -224,28 +285,6 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
     curfewLabel,
     enforceAllAdjacentBuffers,
   });
-
-  const liveComputed = recomputeScheduleTimes(
-    plan.schedule,
-    brief.startTime,
-    effectiveEndTime,
-    brief.transitionBufferMinutes,
-    buildComputeOpts(false)
-  );
-  const liveAdj = deriveActiveScheduleAdjustments(
-    brief,
-    liveComputed.schedule,
-    plan.proposedChanges
-  );
-  const liveAudit = buildSyncedAuditFromCurrentState(
-    plan,
-    brief,
-    liveComputed,
-    liveAdj,
-    plan.budget,
-    plan.checklist,
-    effectiveEndTime
-  );
 
   const programAndBreakMinutes = liveComputed.programAndBreakMinutes;
   const transitionMinutesTotal = liveComputed.transitionMinutesTotal;
@@ -689,11 +728,6 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
   };
 
   const checklistCategories = ['All', 'Logistics', 'Stage & AV', 'Audience & Program', 'Budget & Vendors', 'Contingency'];
-  const filteredChecklist =
-    checklistFilter === 'All'
-      ? plan.checklist
-      : plan.checklist.filter((t) => t.category === checklistFilter);
-  const completedCount = plan.checklist.filter((t) => t.completed).length;
 
   const isExactBudgetMatch = Math.abs(plan.budget.remainingBalance) < 0.01;
   const isWindowOverrun = remainingOrOverrunMinutes < 0 || windowOverrunMinutes > 0;
@@ -1218,7 +1252,7 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
         </div>
 
         <EngagementCurveChart
-          points={buildEngagementCurve(liveComputed.schedule)}
+          points={engagementCurvePoints}
           schedule={liveComputed.schedule}
         />
       </section>
@@ -1330,8 +1364,8 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
                       <div className="inline-flex items-center gap-1">
                         <input
                           type="number"
-                          min={5}
-                          max={240}
+                          min={MIN_PROGRAM_DURATION_MINUTES}
+                          max={MAX_PROGRAM_DURATION_MINUTES}
                           aria-label={`Duration in minutes for ${item.title}`}
                           value={item.durationMinutes}
                           onChange={(e) => handleChangeDuration(item.id, Number(e.target.value))}
@@ -1733,4 +1767,7 @@ export const PlanOutputView: React.FC<PlanOutputViewProps> = ({
       </section>
     </div>
   );
-};
+});
+
+PlanOutputView.displayName = 'PlanOutputView';
+

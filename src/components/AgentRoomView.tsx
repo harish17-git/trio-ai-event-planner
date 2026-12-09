@@ -44,15 +44,10 @@ function formatClock(iso: string): string {
   }
 }
 
-export const AgentRoomView: React.FC<AgentRoomViewProps> = ({
-  timeline,
-  isRunning,
-  error,
-  activeMode,
-  onRetry,
-  onSwitchToDemoAndRun,
-}) => {
-  const roles: AgentRole[] = ['mastermind', 'workhorse', 'devils_advocate'];
+/** Displays agent roles, current collaboration status, and the chronological handoff timeline. */
+export const AgentRoomView: React.FC<AgentRoomViewProps> = React.memo(
+  ({ timeline, isRunning, error, activeMode, onRetry, onSwitchToDemoAndRun }) => {
+    const roles: AgentRole[] = ['mastermind', 'workhorse', 'devils_advocate'];
 
   const getLatestForAgent = (role: AgentRole): AgentLogEntry | undefined => {
     for (let i = timeline.length - 1; i >= 0; i--) {
@@ -230,4 +225,6 @@ export const AgentRoomView: React.FC<AgentRoomViewProps> = ({
       </section>
     </div>
   );
-};
+});
+
+AgentRoomView.displayName = 'AgentRoomView';

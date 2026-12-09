@@ -485,7 +485,7 @@ export function normalizeBudgetAllocations(
     };
   });
 
-  let distributed = exactShares.reduce((acc, c) => acc + c.floorUnit, 0);
+  const distributed = exactShares.reduce((acc, c) => acc + c.floorUnit, 0);
   let leftover = targetUnits - distributed;
 
   // Sort indices by largest fractional remainder (ties go to Contingency or largest bucket)
@@ -579,13 +579,9 @@ export function runCurrentScheduleAudit(
 ): CurrentScheduleAuditResult {
   const {
     schedule,
-    programAndBreakMinutes,
-    transitionMinutesTotal,
     totalPlannedMinutes,
     availableWindowMinutes,
     remainingOrOverrunMinutes,
-    unusedWindowMinutes,
-    unusedWindowExplanation,
     overlapMinutesTotal,
     curfewTime,
     curfewLabel,
@@ -798,7 +794,7 @@ export function runCurrentScheduleAudit(
     );
     if (mentionsCompliance && !checklistCovers) {
       findings.push({
-        id: auditId('find', seq++),
+        id: auditId('find', seq),
         severity: 'warning',
         area: 'tasks',
         issue: 'Venue restrictions are not covered in the checklist.',
